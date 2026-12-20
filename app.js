@@ -51,6 +51,7 @@ else
 
 /** @type {import("socket.io").Server<ClientToServerEvents, ServerToClientEvents>} */
 var IO = new socketio.Server(App, Options);
+const ServerIntervals = [];
 
 // Main game objects
 var BCrypt = require("bcrypt");
@@ -101,6 +102,8 @@ const MAX_IP_ACCOUNT_PER_HOUR = parseInt(process.env.MAX_IP_ACCOUNT_PER_HOUR, 10
 // DB Access
 /** @type { import("mongodb").Db } */
 var Database;
+/** @type {import("mongodb").MongoClient|null} */
+var DatabaseConnection = null;
 var DatabaseClient = require('mongodb').MongoClient;
 var DatabaseURL = process.env.DATABASE_URL || "mongodb://localhost:27017/BondageClubDatabase";
 var ServerPort = process.env.PORT || 4288;
@@ -219,6 +222,7 @@ DatabaseClient.connect(DatabaseURL, { useUnifiedTopology: true, useNewUrlParser:
 
 	// Keeps the database object
 	if (err) throw err;
+	DatabaseConnection = db;
 	Database = db.db(DatabaseName);
 	console.log("****************************************");
 	console.log("Database: " + DatabaseName + " connected");
@@ -298,10 +302,10 @@ DatabaseClient.connect(DatabaseURL, { useUnifiedTopology: true, useNewUrlParser:
 			});
 
 			// Refreshes the server information to clients each 60 seconds
-			setInterval(AccountSendServerInfo, 60000);
+			ServerIntervals.push(setInterval(AccountSendServerInfo, 60000));
 
 			// Updates the database appearance & skills every 300 seconds
-			setInterval(AccountDelayedUpdate, 300000);
+			ServerIntervals.push(setInterval(AccountDelayedUpdate, 300000));
 
 		});
 	});
@@ -2816,3 +2820,16 @@ function AccountDifficulty(data, socket) {
 
 	}
 }
+
+module.exports = {
+	App,
+	close: function() {
+		for (const interval of ServerIntervals) clearInterval(interval);
+		return new Promise((resolve, reject) => {
+			IO.close(() => {
+				if (DatabaseConnection == null) return resolve();
+				DatabaseConnection.close(false, error => error ? reject(error) : resolve());
+			});
+		});
+	}
+};

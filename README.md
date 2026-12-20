@@ -17,6 +17,9 @@ Make the required changes to index.html in your Bondage-Club repository, and it 
  * Mongo runs at localhost:27017, by default with the username and password `admin` and `password`, this can be changed in the .env file `MONGO_INITDB_ROOT_USERNAME` and `MONGO_INITDB_ROOT_PASSWORD`
  * Mongo-Express runs in a separate container at http://localhost:8081 and lets you access the database
 
+### Tests
+With Node.js 26 installed, run `npm ci` followed by `npm test`. The tests use `mongodb-memory-server`, which downloads a MongoDB binary when needed.
+
 ### Convenience commands
  * `docker-compose down` Tear down and remove all containers but not the mongo database
  * `docker-compose down --volumes` Remove all the containers and the mongo database
