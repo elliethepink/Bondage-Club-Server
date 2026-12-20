@@ -67,7 +67,13 @@ describe("client input validation", () => {
 			{ AccountName: "BAD-NAME", ResetNumber: "123", NewPassword: "PASS123" },
 			{ AccountName: "ALICE", ResetNumber: "123", NewPassword: "bad!" },
 			{ AccountName: "ALICE", ResetNumber: "not-numeric", NewPassword: "PASS123" },
-			{ AccountName: "ALICE", ResetNumber: "1".repeat(21), NewPassword: "PASS123" }
+			{ AccountName: "ALICE", ResetNumber: "1".repeat(21), NewPassword: "PASS123" },
+			null,
+			[],
+			{},
+			{ AccountName: 123, ResetNumber: "123", NewPassword: "PASS123" },
+			{ AccountName: "ALICE", ResetNumber: 123, NewPassword: "PASS123" },
+			{ AccountName: "ALICE", ResetNumber: "123", NewPassword: ["PASS123"] }
 		]) {
 			expect(await context.emitAndWait(recovery, "PasswordResetProcess", "PasswordResetResponse", request))
 				.toBe("InvalidPasswordResetInfo");
@@ -102,10 +108,18 @@ describe("client input validation", () => {
 		alice.emit("AccountUpdate", { Nickname: validNickname });
 		expect((await validSync).Character.Nickname).toBe(validNickname);
 
-		for (const nickname of ["Bad_Name", "Bad!", "A".repeat(21), ""]) {
+		for (const nickname of ["Bad_Name", "Bad!", "A".repeat(21), "", "A".repeat(21), 123, {}, []]) {
 			const sync = waitFor(bob, "ChatRoomSyncCharacter");
 			alice.emit("AccountUpdate", { Nickname: nickname, Description: `Attempt ${nickname}` });
 			expect((await sync).Character.Nickname).toBe(validNickname);
 		}
+
+		for (const payload of [null, [], "not an object", 123]) {
+			alice.emit("AccountUpdate", payload);
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+		expect(await context.emitAndWait(alice, "AccountQuery", "AccountQueryResult", {
+			Query: "EmailStatus"
+		})).toEqual({ Query: "EmailStatus", Result: true });
 	});
 });

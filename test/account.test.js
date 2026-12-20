@@ -52,6 +52,16 @@ describe("account messages", () => {
 			IsSecret: false
 		});
 		expect((await beep).Message).toBe("Hello");
+
+		const malformedBeeps = [];
+		const onMalformedBeep = beep => malformedBeeps.push(beep);
+		bob.on("AccountBeep", onMalformedBeep);
+		for (const payload of [null, [], {}, { MemberNumber: "bad" }, { MemberNumber: 999999, BeepType: [] }]) {
+			alice.emit("AccountBeep", payload);
+		}
+		await new Promise(resolve => setTimeout(resolve, 300));
+		bob.off("AccountBeep", onMalformedBeep);
+		expect(malformedBeeps).toEqual([]);
 	});
 
 	it("enforces the difficulty change window and allows a later change", async () => {
@@ -68,6 +78,9 @@ describe("account messages", () => {
 			await disconnected;
 		}
 
+		for (const level of [-1, 4, 1.5, "2", null, [], {}]) {
+			await setDifficulty(alice, level);
+		}
 		await setDifficulty(alice, 1);
 		await setDifficulty(alice, 2);
 		await disconnect(alice);

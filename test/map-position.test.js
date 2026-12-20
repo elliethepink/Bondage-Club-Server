@@ -48,6 +48,16 @@ describe("character map positions", () => {
 		alice.emit("ChatRoomCharacterMapDataUpdate", latestPosition);
 		expect(await latestSync).toEqual({ MemberNumber: aliceAccount.MemberNumber, MapData: latestPosition });
 
+		const malformedMapUpdates = [];
+		const onMalformedMapUpdate = update => malformedMapUpdates.push(update);
+		bob.on("ChatRoomSyncMapData", onMalformedMapUpdate);
+		for (const payload of [null, "invalid", 123]) {
+			alice.emit("ChatRoomCharacterMapDataUpdate", payload);
+		}
+		await new Promise(resolve => setTimeout(resolve, 300));
+		bob.off("ChatRoomSyncMapData", onMalformedMapUpdate);
+		expect(malformedMapUpdates).toEqual([]);
+
 		const processed = waitFor(alice, "AccountQueryResult");
 		alice.emit("AccountQuery", { Query: "EmailStatus" });
 		await processed;

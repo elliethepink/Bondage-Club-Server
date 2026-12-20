@@ -35,6 +35,16 @@ describe("relationship messages", () => {
 	});
 
 	it("proposes, accepts, and breaks ownership", async () => {
+		for (const payload of [null, [], {}, { MemberNumber: "bad" }, { MemberNumber: bobAccount.MemberNumber, Action: [] }]) {
+			alice.emit("AccountOwnership", payload);
+		}
+		for (const payload of [null, [], {}, { MemberNumber: "bad" }, { MemberNumber: bobAccount.MemberNumber, Action: [] }]) {
+			alice.emit("AccountLovership", payload);
+		}
+		const processed = waitFor(alice, "AccountQueryResult");
+		alice.emit("AccountQuery", { Query: "EmailStatus" });
+		await processed;
+
 		const ownershipCheck = waitFor(alice, "AccountOwnership");
 		alice.emit("AccountOwnership", { MemberNumber: bobAccount.MemberNumber });
 		expect((await ownershipCheck).Result).toBe("CanOfferStartTrial");

@@ -19,12 +19,31 @@ describe("account authentication and password reset messages", () => {
 	});
 
 	it("rejects invalid account creation and login requests", async () => {
-		expect(await context.emitAndWait(recovery, "AccountCreate", "CreationResponse", {}))
-			.toBe("Invalid account information");
-		expect(await context.emitAndWait(recovery, "AccountLogin", "LoginResponse", {
-			AccountName: "missing",
-			Password: "bad"
-		})).toBe("InvalidNamePassword");
+		for (const payload of [null, [], {}, { Name: 123, AccountName: "USER", Password: "PASS123", Email: "test@example.com" }]) {
+			expect(await context.emitAndWait(recovery, "AccountCreate", "CreationResponse", payload))
+				.toBe("Invalid account information");
+		}
+
+		for (const payload of [
+			null,
+			[],
+			{},
+			{ AccountName: 123, Password: "bad" },
+			{ AccountName: "missing", Password: ["bad"] }
+		]) {
+			expect(await context.emitAndWait(recovery, "AccountLogin", "LoginResponse", payload))
+				.toBe("InvalidNamePassword");
+		}
+
+		const responses = [];
+		const onResetResponse = response => responses.push(response);
+		recovery.on("PasswordResetResponse", onResetResponse);
+		for (const payload of [null, [], {}, 123]) {
+			recovery.emit("PasswordReset", payload);
+		}
+		await new Promise(resolve => setTimeout(resolve, 300));
+		recovery.off("PasswordResetResponse", onResetResponse);
+		expect(responses).toEqual([]);
 	});
 
 	it("resets a password, logs in with it, and accepts account disconnect", async () => {

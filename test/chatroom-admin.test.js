@@ -120,6 +120,30 @@ describe("chat room administration messages", () => {
 		});
 		expect(await invalidUpdate).toBe("InvalidRoomData");
 
+		const unauthorizedResponses = [];
+		const onUnauthorizedUpdate = response => unauthorizedResponses.push(response);
+		charlie.on("ChatRoomUpdateResponse", onUnauthorizedUpdate);
+		charlie.emit("ChatRoomAdmin", {
+			MemberNumber: charlieAccount.MemberNumber,
+			Action: "Update",
+			Room: {
+				Name: "Unauthorized Room",
+				Description: "",
+				Background: "",
+				Admin: [charlieAccount.MemberNumber],
+				Ban: []
+			}
+		});
+		await new Promise(resolve => setTimeout(resolve, 300));
+		charlie.off("ChatRoomUpdateResponse", onUnauthorizedUpdate);
+		expect(unauthorizedResponses).toEqual([]);
+
+		const search = await context.emitAndWait(charlie, "ChatRoomSearch", "ChatRoomSearchResult", {
+			Query: "Unauthorized",
+			Space: [""]
+		});
+		expect(search.some(room => room.Name === "Unauthorized Room")).toBe(false);
+
 		const limitUpdate = waitFor(alice, "ChatRoomUpdateResponse");
 		alice.emit("ChatRoomAdmin", {
 			MemberNumber: bobAccount.MemberNumber,

@@ -158,6 +158,16 @@ describe("chat room and character messages", () => {
 			const result = await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", request);
 			expect(["InvalidRoomData", "CannotFindRoom"]).toContain(result);
 		}
+		for (const request of [
+			[],
+			"Integration Room",
+			123,
+			{ Name: 123 },
+			{ Name: ["Integration Room"] }
+		]) {
+			expect(await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", request))
+				.toBe("InvalidRoomData");
+		}
 	}, 15_000);
 
 	it("searches and joins a room, then emits character and game updates", async () => {
@@ -185,6 +195,23 @@ describe("chat room and character messages", () => {
 		alice.emit("ChatRoomChat", { Content: "  Hello room  ", Type: "Chat" });
 		expect((await chatMessage).Sender).toBe(aliceAccount.MemberNumber);
 
+		const invalidChatMessages = [];
+		const onInvalidChat = message => invalidChatMessages.push(message);
+		bob.on("ChatRoomMessage", onInvalidChat);
+		for (const payload of [
+			null,
+			[],
+			{},
+			{ Content: "Hello", Type: "Unsupported" },
+			{ Content: 123, Type: "Chat" },
+			{ Content: "A".repeat(2001), Type: "Chat" }
+		]) {
+			alice.emit("ChatRoomChat", payload);
+		}
+		await new Promise(resolve => setTimeout(resolve, 300));
+		bob.off("ChatRoomMessage", onInvalidChat);
+		expect(invalidChatMessages).toEqual([]);
+
 		const gamePacket = waitFor(bob, "ChatRoomGameResponse");
 		alice.emit("ChatRoomGame", { Action: "test", Value: 7 });
 		expect((await gamePacket).Data).toEqual({ Action: "test", Value: 7 });
@@ -209,6 +236,10 @@ describe("chat room and character messages", () => {
 		const pose = waitFor(bob, "ChatRoomSyncPose");
 		alice.emit("ChatRoomCharacterPoseUpdate", { Pose: ["Kneel", 1] });
 		expect((await pose).Pose).toEqual(["Kneel"]);
+
+		const emptyPose = waitFor(bob, "ChatRoomSyncPose");
+		alice.emit("ChatRoomCharacterPoseUpdate", {});
+		expect((await emptyPose).Pose).toEqual([]);
 
 		const arousal = waitFor(bob, "ChatRoomSyncArousal");
 		alice.emit("ChatRoomCharacterArousalUpdate", {
