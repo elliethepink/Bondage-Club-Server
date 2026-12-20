@@ -5,8 +5,10 @@ describe("chat room and character messages", () => {
 	let context;
 	let alice;
 	let bob;
+	let charlie;
 	let aliceAccount;
 	let bobAccount;
+	let charlieAccount;
 
 	beforeAll(async () => {
 		context = await startIntegrationServer();
@@ -14,6 +16,8 @@ describe("chat room and character messages", () => {
 		aliceAccount = await context.createAccount(alice, "ALICE", "Alice", "alice@example.com");
 		bob = await context.connectClient();
 		bobAccount = await context.createAccount(bob, "BOB", "Bob", "bob@example.com");
+		charlie = await context.connectClient();
+		charlieAccount = await context.createAccount(charlie, "CHARLIE", "Charlie", "charlie@example.com");
 		alice.emit("AccountUpdate", {
 			ArousalSettings: { OrgasmTimer: 0, OrgasmCount: 0, Progress: 0, ProgressTimer: 0 }
 		});
@@ -35,6 +39,126 @@ describe("chat room and character messages", () => {
 	afterAll(async () => {
 		if (context) await context.close();
 	});
+
+	it("creates and join rooms and rejects invalid requests", async () => {
+		for (const request of [
+			null,
+			{},
+			{
+				Name: "Invalid Room",
+				Description: "Too much data",
+				Background: "",
+				Visibility: ["All"],
+				Access: ["All"],
+				Private: false,
+				Locked: false
+			},
+			{
+				Name: "Invalid Room",
+				Description: "Invalid because visibility and private conflict",
+				Background: "",
+				Visibility: ["All"],
+				Private: false,
+				Access: ["All"]
+			}
+		]) {
+			expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", request))
+				.toBe("InvalidRoomData");
+		}
+
+		expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
+			Name: "Integration Room",
+			Description: "Duplicate room",
+			Background: "",
+			Language: "EN",
+			Visibility: ["All"],
+			Access: ["All"]
+		})).toBe("RoomAlreadyExist");
+
+		expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
+			Name: "Legacy Private",
+			Description: "Private legacy client",
+			Background: "",
+			Language: "EN",
+			Private: true,
+			Access: ["All"],
+			Limit: 10
+		})).toBe("ChatRoomCreated");
+
+		expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
+			Name: "Legacy Locked",
+			Description: "Locked legacy client",
+			Background: "",
+			Language: "EN",
+			Visibility: ["All"],
+			Locked: true,
+			Limit: 10
+		})).toBe("ChatRoomCreated");
+
+		expect(await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", {
+			Name: "Legacy Locked"
+		})).toBe("RoomLocked");
+
+		expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
+			Name: "Banned Room",
+			Description: "Bob is banned",
+			Background: "",
+			Language: "EN",
+			Visibility: ["All"],
+			Access: ["All"],
+			Ban: [bobAccount.MemberNumber],
+			Limit: 10
+		})).toBe("ChatRoomCreated");
+		expect(await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", {
+			Name: "Banned Room"
+		})).toBe("RoomBanned");
+
+		expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
+			Name: "Full Room",
+			Description: "Only one guest slot",
+			Background: "",
+			Language: "EN",
+			Visibility: ["All"],
+			Access: ["All"],
+			Limit: 2
+		})).toBe("ChatRoomCreated");
+		expect(await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", {
+			Name: "Full Room"
+		})).toBe("JoinedRoom");
+		expect(await context.emitAndWait(charlie, "ChatRoomJoin", "ChatRoomSearchResponse", {
+			Name: "Full Room"
+		})).toBe("RoomFull");
+
+		bob.emit("ChatRoomLeave", "");
+		await context.emitAndWait(bob, "AccountQuery", "AccountQueryResult", {
+			Query: "EmailStatus"
+		});
+
+		expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
+			Name: "Integration Room",
+			Description: "Public room recreated for joining tests",
+			Background: "",
+			Language: "EN",
+			Visibility: ["All"],
+			Access: ["All"],
+			Limit: 10
+		})).toBe("ChatRoomCreated");
+		expect(await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", {
+			Name: "Integration Room"
+		})).toBe("JoinedRoom");
+		expect(await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", {
+			Name: "Integration Room"
+		})).toBe("AlreadyInRoom");
+		bob.emit("ChatRoomLeave", "");
+		await context.emitAndWait(bob, "AccountQuery", "AccountQueryResult", {
+			Query: "EmailStatus"
+		});
+
+		for (const request of [null, {}, { Name: "" }, { Name: "Room That Does Not Exist" }]) {
+			const result = await context.emitAndWait(bob, "ChatRoomJoin", "ChatRoomSearchResponse", request);
+			expect(["InvalidRoomData", "CannotFindRoom"]).toContain(result);
+		}
+	}, 15_000);
 
 	it("searches and joins a room, then emits character and game updates", async () => {
 		const search = await context.emitAndWait(bob, "ChatRoomSearch", "ChatRoomSearchResult", {
