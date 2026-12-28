@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startIntegrationServer, waitFor } from "./helpers/integration.js";
 
 describe("chat room administration messages", () => {
@@ -10,15 +10,60 @@ describe("chat room administration messages", () => {
 	let bobAccount;
 	let charlieAccount;
 
+	async function createUser(accountName, name, email) {
+		const client = await context.connectClient();
+		const account = await context.createAccount(client, accountName, name, email);
+		client.disconnect();
+		return account;
+	}
+
+	async function logIn(accountName) {
+		const client = await context.connectClient();
+		const login = await context.emitAndWait(client, "AccountLogin", "LoginResponse", {
+			AccountName: accountName,
+			Password: "PASS123"
+		});
+		expect(login.AccountName).toBe(accountName);
+		return client;
+	}
+
+	function joinRoom(client) {
+		return context.emitAndWait(client, "ChatRoomJoin", "ChatRoomSearchResponse", { Name: "Integration Room" });
+	}
+
+	function administerAndSync(action, memberNumber, predicate, listener = alice) {
+		const sync = waitFor(listener, "ChatRoomSyncRoomProperties", predicate);
+		alice.emit("ChatRoomAdmin", { MemberNumber: memberNumber, Action: action });
+		return sync;
+	}
+
+	async function administerAndReorder(request) {
+		const reorder = waitFor(bob, "ChatRoomSyncReorderPlayers");
+		alice.emit("ChatRoomAdmin", request);
+		return (await reorder).PlayerOrder;
+	}
+
+	// Consumes every ban message, so a late one can't satisfy a subsequent wait.
+	async function banBob() {
+		const response = waitFor(bob, "ChatRoomSearchResponse");
+		const leave = waitFor(alice, "ChatRoomSyncMemberLeave");
+		const room = administerAndSync("Ban", bobAccount.MemberNumber, room =>
+			room.Ban.includes(bobAccount.MemberNumber));
+		return { response: await response, leave: await leave, room: await room };
+	}
+
 	beforeAll(async () => {
 		context = await startIntegrationServer();
-		alice = await context.connectClient();
-		aliceAccount = await context.createAccount(alice, "ALICE", "Alice", "alice@example.com");
-		bob = await context.connectClient();
-		bobAccount = await context.createAccount(bob, "BOB", "Bob", "bob@example.com");
-		charlie = await context.connectClient();
-		charlieAccount = await context.createAccount(charlie, "CHARLIE", "Charlie", "charlie@example.com");
-		await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
+		aliceAccount = await createUser("ALICE", "Alice", "alice@example.com");
+		bobAccount = await createUser("BOB", "Bob", "bob@example.com");
+		charlieAccount = await createUser("CHARLIE", "Charlie", "charlie@example.com");
+	});
+
+	beforeEach(async () => {
+		alice = await logIn("ALICE");
+		bob = await logIn("BOB");
+		charlie = await logIn("CHARLIE");
+		expect(await context.emitAndWait(alice, "ChatRoomCreate", "ChatRoomCreateResponse", {
 			Name: "Integration Room",
 			Description: "Room for integration tests",
 			Background: "",
@@ -28,20 +73,22 @@ describe("chat room administration messages", () => {
 			Limit: 10,
 			Admin: [aliceAccount.MemberNumber],
 			Ban: []
-		});
-		const joined = waitFor(bob, "ChatRoomSearchResponse");
-		bob.emit("ChatRoomJoin", { Name: "Integration Room" });
-		await joined;
-		const charlieJoined = waitFor(charlie, "ChatRoomSearchResponse");
-		charlie.emit("ChatRoomJoin", { Name: "Integration Room" });
-		await charlieJoined;
+		})).toBe("ChatRoomCreated");
+		for (const client of [bob, charlie]) {
+			expect(await joinRoom(client)).toBe("JoinedRoom");
+		}
+	});
+
+	// Rooms are destroyed once empty. Logging in again also evicts any session still being disconnected.
+	afterEach(() => {
+		for (const client of [alice, bob, charlie]) client?.disconnect();
 	});
 
 	afterAll(async () => {
 		if (context) await context.close();
 	});
 
-	it("updates room settings and promotes a member", async () => {
+	it("updates room settings", async () => {
 		const update = waitFor(alice, "ChatRoomUpdateResponse");
 		const properties = waitFor(bob, "ChatRoomSyncRoomProperties", room => room.Name === "Updated Room");
 		alice.emit("ChatRoomAdmin", {
@@ -63,13 +110,10 @@ describe("chat room administration messages", () => {
 		});
 		expect(await update).toBe("Updated");
 		expect((await properties).Name).toBe("Updated Room");
-
-		const promoteSync = waitFor(bob, "ChatRoomSyncRoomProperties", room => room.Admin.includes(bobAccount.MemberNumber));
-		alice.emit("ChatRoomAdmin", { MemberNumber: bobAccount.MemberNumber, Action: "Promote" });
-		expect((await promoteSync).Admin).toContain(bobAccount.MemberNumber);
 	});
 
-	it("handles room administration edge cases", async () => {
+	it("rejects room updates that use an existing room name", async () => {
+		// Create a conflicting room so updating the current room to that name is rejected.
 		expect(await context.emitAndWait(charlie, "ChatRoomCreate", "ChatRoomCreateResponse", {
 			Name: "Duplicate Room",
 			Description: "Collision target",
@@ -101,11 +145,10 @@ describe("chat room administration messages", () => {
 			}
 		});
 		expect(await duplicateName).toBe("RoomAlreadyExist");
+	});
 
-		const charlieRejoined = waitFor(charlie, "ChatRoomSearchResponse");
-		charlie.emit("ChatRoomJoin", { Name: "Updated Room" });
-		expect(await charlieRejoined).toBe("JoinedRoom");
-
+	it("rejects room updates with invalid data", async () => {
+		// Room updates with invalid data are rejected.
 		const invalidUpdate = waitFor(alice, "ChatRoomUpdateResponse");
 		alice.emit("ChatRoomAdmin", {
 			MemberNumber: bobAccount.MemberNumber,
@@ -119,7 +162,10 @@ describe("chat room administration messages", () => {
 			}
 		});
 		expect(await invalidUpdate).toBe("InvalidRoomData");
+	});
 
+	it("ignores room updates from non-admins", async () => {
+		// A non-admin cannot update the room, and the attempted room must remain undiscoverable.
 		const unauthorizedResponses = [];
 		const onUnauthorizedUpdate = response => unauthorizedResponses.push(response);
 		charlie.on("ChatRoomUpdateResponse", onUnauthorizedUpdate);
@@ -143,91 +189,95 @@ describe("chat room administration messages", () => {
 			Space: [""]
 		});
 		expect(search.some(room => room.Name === "Unauthorized Room")).toBe(false);
+	});
 
-		const limitUpdate = waitFor(alice, "ChatRoomUpdateResponse");
-		alice.emit("ChatRoomAdmin", {
+	it("normalizes an out-of-range room limit to the default", async () => {
+		const properties = waitFor(alice, "ChatRoomSyncRoomProperties");
+		expect(await context.emitAndWait(alice, "ChatRoomAdmin", "ChatRoomUpdateResponse", {
 			MemberNumber: bobAccount.MemberNumber,
 			Action: "Update",
 			Room: {
-				Name: "Updated Room",
+				Name: "Integration Room",
 				Description: "Invalid limit should use the default",
 				Background: "",
 				Admin: [aliceAccount.MemberNumber],
 				Ban: [],
-				Whitelist: [],
-				Limit: 1,
-				Language: "EN",
-				Visibility: ["All"],
-				Access: ["All"],
-				BlockCategory: []
+				Limit: 1
 			}
-		});
-		expect(await limitUpdate).toBe("Updated");
+		})).toBe("Updated");
+		expect((await properties).Limit).toBe(10);
+	});
 
-		const promoted = waitFor(bob, "ChatRoomSyncRoomProperties", room =>
-			room.Admin.includes(charlieAccount.MemberNumber));
-		alice.emit("ChatRoomAdmin", {
-			MemberNumber: charlieAccount.MemberNumber,
-			Action: "Promote"
-		});
-		expect((await promoted).Admin).toContain(charlieAccount.MemberNumber);
+	it("promotes a member to admin", async () => {
+		const room = await administerAndSync("Promote", charlieAccount.MemberNumber, room =>
+			room.Admin.includes(charlieAccount.MemberNumber), bob);
+		expect(room.Admin).toContain(charlieAccount.MemberNumber);
+	});
 
-		const demoted = waitFor(bob, "ChatRoomSyncRoomProperties", room =>
-			!room.Admin.includes(charlieAccount.MemberNumber));
-		alice.emit("ChatRoomAdmin", {
-			MemberNumber: charlieAccount.MemberNumber,
-			Action: "Demote"
-		});
-		expect((await demoted).Admin).not.toContain(charlieAccount.MemberNumber);
+	it("demotes an admin", async () => {
+		await administerAndSync("Promote", charlieAccount.MemberNumber, room =>
+			room.Admin.includes(charlieAccount.MemberNumber), bob);
 
-		const whitelisted = waitFor(alice, "ChatRoomSyncRoomProperties", room =>
+		const room = await administerAndSync("Demote", charlieAccount.MemberNumber, room =>
+			!room.Admin.includes(charlieAccount.MemberNumber), bob);
+		expect(room.Admin).not.toContain(charlieAccount.MemberNumber);
+	});
+
+	it("whitelists a member", async () => {
+		const room = await administerAndSync("Whitelist", charlieAccount.MemberNumber, room =>
 			room.Whitelist.includes(charlieAccount.MemberNumber));
-		alice.emit("ChatRoomAdmin", {
-			MemberNumber: charlieAccount.MemberNumber,
-			Action: "Whitelist"
-		});
-		expect((await whitelisted).Whitelist).toContain(charlieAccount.MemberNumber);
+		expect(room.Whitelist).toContain(charlieAccount.MemberNumber);
+	});
 
-		const unwhitelisted = waitFor(alice, "ChatRoomSyncRoomProperties", room =>
+	it("removes a member from the whitelist", async () => {
+		await administerAndSync("Whitelist", charlieAccount.MemberNumber, room =>
+			room.Whitelist.includes(charlieAccount.MemberNumber));
+
+		const room = await administerAndSync("Unwhitelist", charlieAccount.MemberNumber, room =>
 			!room.Whitelist.includes(charlieAccount.MemberNumber));
-		alice.emit("ChatRoomAdmin", {
-			MemberNumber: charlieAccount.MemberNumber,
-			Action: "Unwhitelist"
-		});
-		expect((await unwhitelisted).Whitelist).not.toContain(charlieAccount.MemberNumber);
+		expect(room.Whitelist).not.toContain(charlieAccount.MemberNumber);
+	});
 
-		const movedRight = waitFor(bob, "ChatRoomSyncReorderPlayers");
-		alice.emit("ChatRoomAdmin", {
+	// Players start in join order: Alice, Bob, Charlie.
+	it("moves a member right", async () => {
+		const order = await administerAndReorder({
 			MemberNumber: bobAccount.MemberNumber,
 			Action: "MoveRight",
 			Publish: false
 		});
-		await movedRight;
+		expect(order).toEqual([aliceAccount.MemberNumber, charlieAccount.MemberNumber, bobAccount.MemberNumber]);
+	});
 
-		const movedLeft = waitFor(alice, "ChatRoomSyncReorderPlayers");
-		alice.emit("ChatRoomAdmin", {
+	it("moves a member left", async () => {
+		const order = await administerAndReorder({
 			MemberNumber: bobAccount.MemberNumber,
 			Action: "MoveLeft",
 			Publish: true
 		});
-		await movedLeft;
+		expect(order).toEqual([bobAccount.MemberNumber, aliceAccount.MemberNumber, charlieAccount.MemberNumber]);
+	});
 
-		const swapped = waitFor(alice, "ChatRoomSyncReorderPlayers");
-		alice.emit("ChatRoomAdmin", {
+	it("swaps two members", async () => {
+		const order = await administerAndReorder({
 			MemberNumber: aliceAccount.MemberNumber,
 			Action: "Swap",
-			TargetMemberNumber: bobAccount.MemberNumber,
+			TargetMemberNumber: aliceAccount.MemberNumber,
 			DestinationMemberNumber: charlieAccount.MemberNumber
 		});
-		await swapped;
+		expect(order).toEqual([charlieAccount.MemberNumber, bobAccount.MemberNumber, aliceAccount.MemberNumber]);
+	});
 
-		const shuffled = waitFor(alice, "ChatRoomSyncReorderPlayers");
-		alice.emit("ChatRoomAdmin", {
+	it("shuffles members without adding or removing any", async () => {
+		const order = await administerAndReorder({
 			MemberNumber: bobAccount.MemberNumber,
 			Action: "Shuffle"
 		});
-		await shuffled;
+		expect(order).toHaveLength(3);
+		expect(order).toEqual(expect.arrayContaining(
+			[aliceAccount.MemberNumber, bobAccount.MemberNumber, charlieAccount.MemberNumber]));
+	});
 
+	it("kicks a member, who can then rejoin", async () => {
 		const kicked = waitFor(bob, "ChatRoomSearchResponse");
 		const kickedLeave = waitFor(alice, "ChatRoomSyncMemberLeave");
 		alice.emit("ChatRoomAdmin", {
@@ -236,56 +286,60 @@ describe("chat room administration messages", () => {
 		});
 		expect(await kicked).toBe("RoomKicked");
 		expect((await kickedLeave).SourceMemberNumber).toBe(bobAccount.MemberNumber);
+		expect(await joinRoom(bob)).toBe("JoinedRoom");
+	});
 
-		const bobRejoined = waitFor(bob, "ChatRoomSearchResponse");
-		bob.emit("ChatRoomJoin", { Name: "Updated Room" });
-		expect(await bobRejoined).toBe("JoinedRoom");
+	it("bans a member in the room and blocks them from rejoining", async () => {
+		const { response, leave, room } = await banBob();
+		expect(response).toBe("RoomBanned");
+		expect(leave.SourceMemberNumber).toBe(bobAccount.MemberNumber);
+		expect(room.Ban).toContain(bobAccount.MemberNumber);
+		expect(await joinRoom(bob)).toBe("RoomBanned");
+	});
 
-		const banned = waitFor(bob, "ChatRoomSearchResponse");
-		const bannedLeave = waitFor(alice, "ChatRoomSyncMemberLeave");
-		alice.emit("ChatRoomAdmin", {
-			MemberNumber: bobAccount.MemberNumber,
-			Action: "Ban"
-		});
-		expect(await banned).toBe("RoomBanned");
-		expect((await bannedLeave).SourceMemberNumber).toBe(bobAccount.MemberNumber);
+	it("unbans a member so they can rejoin", async () => {
+		await banBob();
 
-		const unbanned = waitFor(alice, "ChatRoomSyncRoomProperties", room =>
+		const room = await administerAndSync("Unban", bobAccount.MemberNumber, room =>
 			!room.Ban.includes(bobAccount.MemberNumber));
-		alice.emit("ChatRoomAdmin", {
+		expect(room.Ban).not.toContain(bobAccount.MemberNumber);
+		expect(await joinRoom(bob)).toBe("JoinedRoom");
+	});
+
+	it("bans a member who is not in the room", async () => {
+		const room = await administerAndSync("Ban", 999999, room => room.Ban.includes(999999));
+		expect(room.Ban).toContain(999999);
+	});
+
+	it("unbans a member who is not in the room", async () => {
+		await administerAndSync("Ban", 999999, room => room.Ban.includes(999999));
+
+		const room = await administerAndSync("Unban", 999999, room => !room.Ban.includes(999999));
+		expect(room.Ban).not.toContain(999999);
+	});
+
+	it("finds an updated room in search results", async () => {
+		expect(await context.emitAndWait(alice, "ChatRoomAdmin", "ChatRoomUpdateResponse", {
 			MemberNumber: bobAccount.MemberNumber,
-			Action: "Unban"
-		});
-		expect((await unbanned).Ban).not.toContain(bobAccount.MemberNumber);
+			Action: "Update",
+			Room: {
+				Name: "Updated Room",
+				Description: "Updated before searching",
+				Background: "",
+				Language: "EN",
+				Admin: [aliceAccount.MemberNumber],
+				Ban: []
+			}
+		})).toBe("Updated");
 
-		const bobRejoinedAgain = waitFor(bob, "ChatRoomSearchResponse");
-		bob.emit("ChatRoomJoin", { Name: "Updated Room" });
-		expect(await bobRejoinedAgain).toBe("JoinedRoom");
-
-		const outOfRoomBan = waitFor(alice, "ChatRoomSyncRoomProperties", room =>
-			room.Ban.includes(999999));
-		alice.emit("ChatRoomAdmin", {
-			MemberNumber: 999999,
-			Action: "Ban"
-		});
-		expect((await outOfRoomBan).Ban).toContain(999999);
-
-		const outOfRoomUnban = waitFor(alice, "ChatRoomSyncRoomProperties", room =>
-			!room.Ban.includes(999999));
-		alice.emit("ChatRoomAdmin", {
-			MemberNumber: 999999,
-			Action: "Unban"
-		});
-		expect((await outOfRoomUnban).Ban).not.toContain(999999);
-	}, 15_000);
-
-	it("searches for the updated room and leaves it", async () => {
 		const result = await context.emitAndWait(alice, "ChatRoomSearch", "ChatRoomSearchResult", {
 			Query: "UPDATED ROOM",
 			Space: [""]
 		});
 		expect(result.some(room => room.Name === "Updated Room")).toBe(true);
+	});
 
+	it("notifies the room when a member leaves", async () => {
 		const leaveSync = waitFor(alice, "ChatRoomSyncMemberLeave");
 		bob.emit("ChatRoomLeave", "");
 		expect((await leaveSync).SourceMemberNumber).toBe(bobAccount.MemberNumber);

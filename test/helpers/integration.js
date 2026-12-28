@@ -38,6 +38,8 @@ async function startIntegrationServer() {
 		"IP_CONNECTION_RATE_LIMIT",
 		"IP_CONNECTION_LIMIT",
 		"CLIENT_MESSAGE_RATE_LIMIT",
+		"MAX_IP_ACCOUNT_PER_DAY",
+		"MAX_IP_ACCOUNT_PER_HOUR",
 		"NODE_ENV"
 	];
 	const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
@@ -56,6 +58,8 @@ async function startIntegrationServer() {
 		IP_CONNECTION_RATE_LIMIT: "20",
 		IP_CONNECTION_LIMIT: "20",
 		CLIENT_MESSAGE_RATE_LIMIT: "100",
+		MAX_IP_ACCOUNT_PER_DAY: "1000",
+		MAX_IP_ACCOUNT_PER_HOUR: "1000",
 		NODE_ENV: "test"
 	});
 
@@ -105,7 +109,10 @@ async function startIntegrationServer() {
 			const connected = waitFor(client, "connect");
 			const info = waitFor(client, "ServerInfo");
 			await connected;
-			if (typeof (await info).Time !== "number") throw new Error("Invalid server info response");
+			const serverInfo = await info;
+			if (typeof serverInfo.Time !== "number" || typeof serverInfo.OnlinePlayers !== "number") {
+				throw new Error("Invalid server info response");
+			}
 			return client;
 		},
 		async createAccount(client, accountName, name, email) {
@@ -114,6 +121,19 @@ async function startIntegrationServer() {
 			const result = await response;
 			if (result.ServerAnswer !== "AccountCreated") throw new Error(`Account creation failed: ${result}`);
 			return result;
+		},
+		async getAccount(accountName) {
+			const mongoClient = await mongodb.MongoClient.connect(memoryServer.getUri("integration"), {
+				useUnifiedTopology: true,
+				useNewUrlParser: true
+			});
+			try {
+				return await mongoClient.db("integration").collection("Accounts").findOne({ AccountName: accountName });
+			} finally {
+				await new Promise((resolve, reject) => {
+					mongoClient.close(false, error => error ? reject(error) : resolve());
+				});
+			}
 		},
 		async setAccountDifficultyLastChange(accountName, timestamp) {
 			const mongoClient = await mongodb.MongoClient.connect(memoryServer.getUri("integration"), {
@@ -124,22 +144,6 @@ async function startIntegrationServer() {
 				await mongoClient.db("integration").collection("Accounts").updateOne(
 					{ AccountName: accountName },
 					{ $set: { "Difficulty.LastChange": timestamp } }
-				);
-			} finally {
-				await new Promise((resolve, reject) => {
-					mongoClient.close(false, error => error ? reject(error) : resolve());
-				});
-			}
-		},
-		async setAccountOwnershipStart(accountName, timestamp) {
-			const mongoClient = await mongodb.MongoClient.connect(memoryServer.getUri("integration"), {
-				useUnifiedTopology: true,
-				useNewUrlParser: true
-			});
-			try {
-				await mongoClient.db("integration").collection("Accounts").updateOne(
-					{ AccountName: accountName },
-					{ $set: { "Ownership.Start": timestamp } }
 				);
 			} finally {
 				await new Promise((resolve, reject) => {
